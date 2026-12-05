@@ -63,9 +63,17 @@ describe "Garnet::WorldGen Terrain, Foliage, and PCG (W3)" do
 
     fine_mesh = terrain.build_chunk_mesh(chunks.first)
     coarse_mesh = terrain.build_chunk_mesh(chunks.last)
+    coarse_no_skirt = terrain.build_chunk_mesh(chunks.last, skirt_depth: 0_f32)
     fine_mesh.indices.size.should be > coarse_mesh.indices.size
     # Hole cells reduced the fine chunk's triangle count below 16*16*6 = 1536
     fine_mesh.indices.size.should be < 16 * 16 * 6
+    # Coarse chunk (lod > 0) automatically emits perimeter skirts to close LOD seams
+    coarse_mesh.vertex_count.should be > coarse_no_skirt.vertex_count
+    coarse_mesh.indices.size.should be > coarse_no_skirt.indices.size
+    coarse_mesh.bounds.minimum.y.should be < coarse_no_skirt.bounds.minimum.y
+    # Fine chunk (lod == 0) has no skirt by default, but supports explicit skirt_depth
+    fine_with_skirt = terrain.build_chunk_mesh(chunks.first, skirt_depth: 2.5_f32)
+    fine_with_skirt.bounds.minimum.y.should be_close(fine_mesh.bounds.minimum.y - 2.5_f32, 1e-4_f32)
   end
 
   it "scatters foliage deterministically respecting spacing, holes, slope, and splat layers" do
