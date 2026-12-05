@@ -422,10 +422,24 @@ module Garnet::WorldGen
 
     # Builds a `Graphics::Mesh3D` for *chunk*, stepping vertices by `1 << chunk.lod`
     # and omitting cells marked as holes.
-    def build_chunk_mesh(chunk : TerrainChunk) : Garnet::Graphics::Mesh3D
+    #
+    # When *skirt_depth* is `nil`, chunks with `chunk.lod > 0` automatically emit
+    # vertical perimeter skirts (depth `cell_size * (1 << chunk.lod) * 0.5`) to
+    # hide T-junction cracks against neighboring higher-detail chunks. Pass
+    # `skirt_depth: 0` to disable skirts, or a positive depth to force skirts on
+    # any LOD tier.
+    def build_chunk_mesh(chunk : TerrainChunk, *, skirt_depth : Number? = nil) : Garnet::Graphics::Mesh3D
       step = 1 << chunk.lod
       step = {step, chunk.cols, chunk.rows}.min
       step = 1 if step < 1
+
+      depth = if explicit = skirt_depth
+                val = explicit.to_f32
+                raise ArgumentError.new("skirt_depth must be finite and nonnegative") unless val.finite? && val >= 0_f32
+                val
+              else
+                chunk.lod > 0 ? @cell_size * step * 0.5_f32 : 0_f32
+              end
 
       col_indices = build_axis_samples(chunk.col0, chunk.col0 + chunk.cols, step)
       row_indices = build_axis_samples(chunk.row0, chunk.row0 + chunk.rows, step)
@@ -464,12 +478,47 @@ module Garnet::WorldGen
         end
       end
 
+      if depth > 0_f32 && nx >= 2 && nz >= 2
+        append_chunk_skirts(positions, normals, uvs, indices, nx, nz, depth)
+      end
+
       Garnet::Graphics::Mesh3D.new(
         Garnet::Graphics::Stream(Float32).new(positions),
         Garnet::Graphics::Stream(UInt32).new(indices),
         uvs: Garnet::Graphics::Stream(Float32).new(uvs),
         normals: Garnet::Graphics::Stream(Float32).new(normals)
       )
+    end
+
+    private def append_chunk_skirts(positions : Array(Float32), normals : Array(Float32),
+                                    uvs : Array(Float32), indices : Array(UInt32),
+                                    nx : Int32, nz : Int32, depth : Float32) : Nil
+      # Top edge (row 0, col 0 -> nx-1): outward normal -Z
+      append_skirt_strip(positions, normals, uvs, indices, depth, Array(Int32).new(nx) { |col| col })
+      # Bottom edge (row nz-1, col nx-1 -> 0): outward normal +Z
+      append_skirt_strip(positions, normals, uvs, indices, depth, Array(Int32).new(nx) { |idx| (nz - 1) * nx + (nx - 1 - idx) })
+      # Left edge (col 0, row nz-1 -> 0): outward normal -X
+      append_skirt_strip(positions, normals, uvs, indices, depth, Array(Int32).new(nz) { |idx| (nz - 1 - idx) * nx })
+      # Right edge (col nx-1, row 0 -> nz-1): outward normal +X
+      append_skirt_strip(positions, normals, uvs, indices, depth, Array(Int32).new(nz) { |row| row * nx + (nx - 1) })
+    end
+
+    private def append_skirt_strip(positions : Array(Float32), normals : Array(Float32),
+                                   uvs : Array(Float32), indices : Array(UInt32),
+                                   depth : Float32, edge_verts : Array(Int32)) : Nil
+      base_skirt = (positions.size // 3).to_u32
+      edge_verts.each do |v_idx|
+        positions << positions[v_idx * 3] << (positions[v_idx * 3 + 1] - depth) << positions[v_idx * 3 + 2]
+        normals << normals[v_idx * 3] << normals[v_idx * 3 + 1] << normals[v_idx * 3 + 2]
+        uvs << uvs[v_idx * 2] << uvs[v_idx * 2 + 1]
+      end
+      (edge_verts.size - 1).times do |i|
+        t0 = edge_verts[i].to_u32
+        t1 = edge_verts[i + 1].to_u32
+        b0 = base_skirt + i.to_u32
+        b1 = base_skirt + (i + 1).to_u32
+        indices << t0 << t1 << b0 << t1 << b1 << b0
+      end
     end
 
     def to_json(json : JSON::Builder) : Nil
